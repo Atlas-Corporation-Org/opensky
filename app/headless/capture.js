@@ -338,14 +338,16 @@ function user32() {
   };
 }
 
+// Windows Defender's AMSI blocks the screenshot-to-base64 encoder pattern on
+// some machines, so the helper writes a PNG to a temp file and Node encodes it.
 // Only finite numbers reach the script, never model text.
-function shot(kind, r) {
+function shot(kind, file, r) {
   const head = `$ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 Add-Type -Namespace Sky -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
 [void][Sky.Dpi]::SetProcessDPIAware()
 $s=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$o=New-Object System.IO.MemoryStream
+$p='${file.replace(/'/g, "''")}'
 `;
   if (kind === "crop")
     return (
@@ -357,8 +359,7 @@ $h=[math]::Max(1,[math]::Min($s.Height-$y,[math]::Floor($s.Height*${r.h}/1000)))
 $b=New-Object System.Drawing.Bitmap($w,$h)
 $g=[System.Drawing.Graphics]::FromImage($b)
 $g.CopyFromScreen($s.X+$x,$s.Y+$y,0,0,$b.Size)
-$b.Save($o,[System.Drawing.Imaging.ImageFormat]::Png)
-[Convert]::ToBase64String($o.ToArray())`
+$b.Save($p)`
     );
   return (
     head +
@@ -372,42 +373,41 @@ $t=New-Object System.Drawing.Bitmap($w,$h)
 $q=[System.Drawing.Graphics]::FromImage($t)
 $q.InterpolationMode='HighQualityBilinear'
 $q.DrawImage($b,0,0,$w,$h)
-$c=[System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders()|Where-Object{$_.MimeType -eq 'image/jpeg'}
-$p=New-Object System.Drawing.Imaging.EncoderParameters(1)
-$p.Param[0]=New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality,[long]78)
-$t.Save($o,$c,$p)
-[Convert]::ToBase64String($o.ToArray())`
+$t.Save($p)`
   );
 }
 
 function windows(exec, win) {
-  const powershell = async (script, signal) => {
-    const out = String(
-      await guard(exec, signal)("powershell.exe", [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        script,
-      ]),
-    ).trim();
-    if (!/^[A-Za-z0-9+/]+=*$/.test(out))
-      throw Error("No screen image from PowerShell.");
-    return Buffer.from(out, "base64");
-  };
+  const powershell = (script, signal) =>
+    guard(exec, signal)("powershell.exe", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      script,
+    ]);
   return {
     bounds: async () => win.bounds(),
     cursor: async () => {
       const { x, y } = win.cursor();
       return { x, y };
     },
-    frame: async (signal) => jpeg(await powershell(shot("frame"), signal)),
+    frame: (signal) =>
+      scratch(async (name) => {
+        const file = name("frame.png");
+        await powershell(shot("frame", file), signal);
+        return jpeg(await fs.readFile(file));
+      }, signal),
     async crop(arg, signal) {
       const r = {};
       for (const k of ["x", "y", "w", "h"]) {
         r[k] = Number(arg[k]);
         if (!Number.isFinite(r[k])) throw Error("Invalid crop region.");
       }
-      return png(await powershell(shot("crop", r), signal));
+      return scratch(async (name) => {
+        const file = name("crop.png");
+        await powershell(shot("crop", file, r), signal);
+        return png(await fs.readFile(file));
+      }, signal);
     },
   };
 }
