@@ -377,6 +377,17 @@ $t.Save($p)`
   );
 }
 
+// What the helper saved. It reports a failure in its output and exits, so a
+// missing picture is all that's left of one.
+async function saved(file, signal) {
+  try {
+    return await fs.readFile(file);
+  } catch (e) {
+    if (signal?.aborted) throw Error("Cancelled");
+    throw Error("No screen image from the desktop.");
+  }
+}
+
 function windows(exec, win) {
   const powershell = (script, signal) =>
     guard(exec, signal)("powershell.exe", [
@@ -391,11 +402,13 @@ function windows(exec, win) {
       const { x, y } = win.cursor();
       return { x, y };
     },
+    // Bitmap.Save() with no format writes a PNG, so the frame is one. Making
+    // a JPEG instead takes the encoder lines that Defender's AMSI blocks.
     frame: (signal) =>
       scratch(async (name) => {
         const file = name("frame.png");
         await powershell(shot("frame", file), signal);
-        return jpeg(await fs.readFile(file));
+        return png(await saved(file, signal));
       }, signal),
     async crop(arg, signal) {
       const r = {};
@@ -406,7 +419,7 @@ function windows(exec, win) {
       return scratch(async (name) => {
         const file = name("crop.png");
         await powershell(shot("crop", file, r), signal);
-        return png(await fs.readFile(file));
+        return png(await saved(file, signal));
       }, signal);
     },
   };
