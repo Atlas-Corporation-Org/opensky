@@ -20,11 +20,23 @@ let prefs,
   audioTimer,
   doneTimer,
   recordTimer,
+  workTimer,
   recorder,
   display,
   opening,
   displayVersion = 0,
   version = 0;
+// While a request runs, the bar names the request, says what is happening and
+// counts the seconds, so a slow model is never mistaken for a dead one.
+let about = "",
+  workingSince = 0;
+function workingLabel() {
+  const parts = [about, said].filter(Boolean);
+  const seconds =
+    workingSince && Math.floor((Date.now() - workingSince) / 1000);
+  if (seconds) parts.push(seconds + "s");
+  return parts.join(" · ");
+}
 const video = document.createElement("video");
 video.muted = true;
 
@@ -42,10 +54,11 @@ function wantedWidth() {
   measure.font = style.font || style.fontSize + " sans-serif";
   const extra = { listening: 180, paused: 88 + $("carry").offsetWidth };
   return Math.min(
-    400,
+    mode === "working" ? 460 : 400,
     Math.max(
       220,
-      Math.ceil(measure.measureText(said || hint).width) + (extra[mode] || 118),
+      Math.ceil(measure.measureText(workingLabel() || hint).width) +
+        (extra[mode] || 118),
     ),
   );
 }
@@ -92,7 +105,7 @@ function refresh() {
       ? tr("Ask a follow-up…")
       : hint || tr("Ask Opensky…");
   $("words").hidden = idle || (mode === "listening" && !said);
-  $("words").textContent = said;
+  $("words").textContent = workingLabel();
   $("rec").hidden = !recording;
   $("wave").hidden = mode !== "listening";
   $("gear").hidden = !idle || !!prefs?.wayland;
@@ -122,6 +135,14 @@ function refresh() {
 function show(next, text = "") {
   clearTimeout(doneTimer);
   clearInterval(recordTimer);
+  clearInterval(workTimer);
+  if (next === "working") {
+    if (mode !== "working") workingSince = Date.now();
+    workTimer = setInterval(() => mode === "working" && refresh(), 1000);
+  } else {
+    about = "";
+    workingSince = 0;
+  }
   mode = next;
   said = text;
   hint = "";
@@ -574,6 +595,13 @@ sky.on("ui", async (name, data) => {
       break;
     case "listen":
       if (!voice) beginVoice();
+      break;
+    case "about":
+      // From the first moment of a request the bar says what it is about.
+      if (mode === "waiting" || mode === "recording") break;
+      about = data;
+      if (mode === "working") refresh();
+      else show("working", tr("Working"));
       break;
     case "review":
       // The question has its own window, right on top of the bar.

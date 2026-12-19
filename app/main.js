@@ -243,6 +243,7 @@ const status = (text) => {
 };
 // Show how a request ended: “done”, “reply”, “paused”, “missed” or “notice”.
 function end(kind, data) {
+  halted = kind === "paused" || data?.right?.act === "carry";
   ui("end", {
     kind,
     ...(kind === "notice" ? { notice: data } : { text: data }),
@@ -260,7 +261,9 @@ const trace = (text, values) => {
 };
 // The request as it was typed or heard, so nobody has to repeat it.
 let request = "",
-  acted = false;
+  acted = false,
+  // A pause is showing, so "Carry on" may be said as well as clicked.
+  halted = false;
 const paused = (message) => ({
   title: tr("Paused"),
   text: message.replace(/^[^·]+· /, ""),
@@ -2150,17 +2153,37 @@ ipcMain.on("next", (event, act) => {
   if (act !== "retry" && act !== "carry") return;
   // A live conversation has no words to repeat.
   if (!request) return ui("listen");
+  if (act === "carry") return void carry();
+  run(request);
+});
+// Continue the request that was paused. A shortcut or a workflow needs no preface.
+function carry() {
   const local =
     shortcuts.match(request, config.language) || isWorkflow(request);
-  run(
-    act === "retry" || local
+  return run(
+    local
       ? request
       : "Carry on with this request. Part of it may already be done, so look at the screen first: " +
           request,
   );
-});
+}
+// Whether words only ask to go on with the paused request.
+const continueWith = (input) =>
+  /^(carry on|continue|go on|keep going|resume|ga door|ga verder|verder|doorgaan|door gaan)$/.test(
+    String(input).toLowerCase().replace(/[.!?,;]+$/, "").trim(),
+  );
 async function run(input) {
+  // "Carry on" can be said for as long as a pause is showing.
+  if (halted && continueWith(input)) return void carry();
+  halted = false;
   acted = false;
+  // The bar names the request while it works.
+  ui(
+    "about",
+    String(input)
+      .replace(/^Carry on with this request\.[^:]*:\s*/, "")
+      .slice(0, 40),
+  );
   const command = numberCommand(input, numbers.active, config.language);
   if (command === undefined) numbers.clear();
   const step =
