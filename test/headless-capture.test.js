@@ -229,7 +229,12 @@ test("Windows captures through one PowerShell call in physical pixels", async ()
     bounds: () => ({ x: 0, y: 0, width: 2880, height: 1800 }),
     cursor: () => ({ x: 7, y: 8 }),
   };
-  const { calls, exec } = fake(() => Buffer.from(b64 + "\r\n"));
+  // The helper writes the picture to the file named in its script and prints
+  // nothing.
+  const { calls, exec } = fake((file, args) => {
+    fs.writeFileSync(/\$p='([^']+)'/.exec(args.at(-1))[1], image);
+    return Buffer.alloc(0);
+  });
   const screen = createScreen({ platform: "win32", native, exec });
   assert.deepEqual(await screen.bounds(), {
     x: 0,
@@ -238,7 +243,8 @@ test("Windows captures through one PowerShell call in physical pixels", async ()
     height: 1800,
   });
   assert.deepEqual(await screen.cursor(), { x: 7, y: 8 });
-  assert.equal(await screen.frame(), "data:image/jpeg;base64," + b64);
+  // Bitmap.Save() with no format writes a PNG, so the frame is one.
+  assert.equal(await screen.frame(), "data:image/png;base64," + b64);
   const [file, ...args] = calls[0];
   assert.equal(file, "powershell.exe");
   assert.deepEqual(args.slice(0, 3), [
@@ -247,15 +253,17 @@ test("Windows captures through one PowerShell call in physical pixels", async ()
     "-Command",
   ]);
   assert.match(args[3], /SetProcessDPIAware\(\)/);
-  assert.match(args[3], /Quality,\[long\]78/);
   assert.match(args[3], /1440/);
+  // Windows Defender's AMSI blocks the base64 and JPEG encoder lines, so
+  // neither may be sent.
+  assert.doesNotMatch(args[3], /ToBase64String|GetImageEncoders|EncoderParameter/);
 
   assert.equal(
     await screen.crop({ x: 12.5, y: 0, w: 500, h: 250 }),
     "data:image/png;base64," + b64,
   );
   assert.match(calls[1][4], /\$s\.Width\*12\.5\/1000/);
-  assert.match(calls[1][4], /ImageFormat\]::Png/);
+  assert.match(calls[1][4], /\$b\.Save\(\$p\)/);
   await assert.rejects(
     screen.crop({ x: "1;Remove-Item C:\\", y: 0, w: 1, h: 1 }),
     /Invalid crop/,
